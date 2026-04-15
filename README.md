@@ -23,7 +23,7 @@ renewable penetration levels (20 %, 40 %, 60 %, 80 %).
 │       └── cdf_table_*.csv  # One file per distinct minimum price level P_e
 │
 ├── 01_data_preprocessing.ipynb   # Data loading, scaling, and exploratory plot
-├── 02_simulation.ipynb           # Algorithm implementation and Monte-Carlo simulation
+├── 02_simulation.ipynb           # Algorithm implementation
 ├── 03_results_visualization.ipynb # CDF and CVaR figures (paper figures)
 │
 └── README.md
@@ -42,7 +42,7 @@ demand-vs-renewable exploratory figure, and exports `preprocessed_data.npy`
 
 ### `02_simulation.ipynb`
 Implements Algorithm 2, the *rOnMLEng* baseline, and the
-Theorem 4.1 online-algorithm baseline.  Runs 1'000 Monte-Carlo iterations
+Theorem 4.1 online-algorithm baseline.  Runs 1'000 iterations
 per penetration scenario and saves
 `alg_costs_*.npy`, `exp_costs_*.npy`, `online_costs_*.npy`.
 
