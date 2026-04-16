@@ -16,15 +16,16 @@ renewable penetration levels (20 %, 40 %, 60 %, 80 %).
 ```
 .
 ├── data/
-│   ├── NEWYORK.csv          # NYC electricity demand (kW, 5-min resolution)
-│   ├── wind.csv             # Wind generation index (5-min, arbitrary units)
-│   ├── APR.csv              # Day-ahead spot price ($/MWh, 5-min resolution)
+│   ├── NEWYORK.csv          # NYC electricity demand (kW, 5-min resolution), taken from https://github.com/russell-lee/peak-aware-learning
+│   ├── wind.csv             # Wind generation index (5-min, arbitrary units), taken from https://github.com/russell-lee/peak-aware-learning
+│   ├── APR.csv              # Day-ahead spot price ($/MWh, 5-min resolution), taken from https://github.com/russell-lee/peak-aware-learning
 │   └── cdf_data/            # Precomputed CDF tables for the Theorem 4.1 baseline
 │       └── cdf_table_*.csv  # One file per distinct minimum price level P_e
 │
 ├── 01_data_preprocessing.ipynb   # Data loading, scaling, and exploratory plot
 ├── 02_simulation.ipynb           # Algorithm implementation
 ├── 03_results_visualization.ipynb # CDF and CVaR figures (paper figures)
+├── solve_dde.nb # Solves DDE from Theorem 4.1 to create cdf_data
 │
 └── README.md
 ```
