@@ -1,0 +1,385 @@
+(* Content-type: application/vnd.wolfram.mathematica *)
+
+(*** Wolfram Notebook File ***)
+(* http://www.wolfram.com/nb *)
+
+(* CreatedBy='Wolfram 14.2' *)
+
+(*CacheID: 234*)
+(* Internal cache information:
+NotebookFileLineBreakTest
+NotebookFileLineBreakTest
+NotebookDataPosition[       154,          7]
+NotebookDataLength[     13368,        375]
+NotebookOptionsPosition[     10864,        325]
+NotebookOutlinePosition[     11277,        341]
+CellTagsIndexPosition[     11234,        338]
+WindowFrame->Normal*)
+
+(* Beginning of Notebook Content *)
+Notebook[{
+
+Cell[CellGroupData[{
+Cell["Optimal Online Threshold CDF \[LongDash] DDE Solver", "Title",ExpressionUUID->"e3c559bd-60fd-8340-9c5a-4698b3dd5551"],
+
+Cell["\<\
+This notebook solves the Delay Differential Equation (DDE) from Theorem 4.1 \
+of the paper and exports the optimal threshold CDF tables consumed by the \
+simulation notebook (02_simulation.ipynb).
+
+The pipeline for each minimum-price level P_e:
+  1. Find the optimal competitive-ratio \[Alpha] via binary search \
+(findAlphaOpt).
+  2. Solve the DDE on [0, 1] using NDSolveValue (SolveDDE).
+  3. Extend the solution to [1, tMax] by Euler iteration \
+(EulerSolveDDEIteration).
+  4. Assemble the piecewise CDF F(t) and sample on a fine grid.
+  5. Export the grid as data/cdf_data/cdf_table_{P_e}.csv.\
+\>", "Text",
+ CellChangeTimes->{{3.9853109638411674`*^9, 
+  3.98531096482909*^9}},ExpressionUUID->"de87fff3-427b-a242-abcd-\
+a2f20c31aa52"],
+
+Cell[CellGroupData[{
+
+Cell["1. Setup", "Section",ExpressionUUID->"409aa258-0222-5b4a-a23d-d72248be68b8"],
+
+Cell["\<\
+Set the working directory to the project\[CloseCurlyQuote]s data/cdf_data/ \
+folder so that Export writes files there directly.\
+\>", "Text",ExpressionUUID->"98057714-c2aa-a546-9659-a2eb4bd39e37"],
+
+Cell["\<\
+SetDirectory[FileNameJoin[{NotebookDirectory[], \"data\", \"cdf_data\"}]];\
+\>", "Code",
+ CellLabel->"In[1]:=",ExpressionUUID->"6662fcd0-4aab-664c-b196-ec5bf9bbf714"]
+}, Open  ]],
+
+Cell[CellGroupData[{
+
+Cell["2. Core Functions", "Section",ExpressionUUID->"b72d3088-ed40-fc48-b5dd-97692e739d81"],
+
+Cell[CellGroupData[{
+
+Cell["2.1  Initial condition (history function)", "Subsection",ExpressionUUID->"c6026c10-6ab6-dc4b-bb1a-f20d5240dcd5"],
+
+Cell["\<\
+The DDE history function \[Phi](y) for y \[LessEqual] 1 \[Minus] \[Delta]. \
+Derived from the optimality conditions of the threshold scheduling problem.\
+\>", "Text",ExpressionUUID->"5f3e081b-598f-ff48-a020-d41d04fe76b6"],
+
+Cell["\<\
+PhiInit[y_, delta_, alpha_, pE_] :=
+  If[delta == 1,
+    0,
+    Log[1 + (y (1 - pE)) / ((alpha - 1) (1 - delta))]
+  ];\
+\>", "Code",
+ CellLabel->"In[2]:=",ExpressionUUID->"a04c62e4-54ba-f749-8dac-997883cc8c24"]
+}, Open  ]],
+
+Cell[CellGroupData[{
+
+Cell["2.2  Solve the DDE on [0, 1]", "Subsection",ExpressionUUID->"4c86f559-d37e-d84c-bb59-1a08a0f6818a"],
+
+Cell["\<\
+Uses Mathematica\[CloseCurlyQuote]s NDSolveValue to integrate the DDE \[Phi]\
+\[CloseCurlyQuote](y) = (1 \[Minus] P_e) / ((1 \[Minus] \[Delta])(\[Alpha] \
+\[Minus] P_e)) \[CenterDot] (\[Phi](y) \[Minus] \[Phi](y \[Minus] (1 \[Minus] \
+\[Delta]))) over y \[Element] [0, 1], with history function PhiInit.\
+\>", "Text",
+ CellChangeTimes->{{3.985311015063446*^9, 
+  3.985311023374531*^9}},ExpressionUUID->"c05d3001-fb4e-4e41-8778-\
+fa6fb9a5b11d"],
+
+Cell["\<\
+SolveDDE[delta_, pE_, alpha_] :=
+  Module[{Phi, eqn, sol},
+
+    (* Edge case: delta = 1 gives the trivial solution *)
+    If[delta == 1, Return[1 - pE]];
+
+    eqn = {
+      (* The DDE *)
+      Phi'[y] == (1 - pE) / ((1 - delta) (alpha - pE)) *
+                 (Phi[y] - Phi[y - (1 - delta)]),
+      (* History function for y <= 1 - delta *)
+      Phi[y /; y <= 1 - delta] == PhiInit[y, delta, alpha, pE]
+    };
+
+    sol = NDSolveValue[{eqn}, Phi, {y, 0, 1}];
+    Return[sol]
+  ];\
+\>", "Code",
+ CellLabel->"In[3]:=",ExpressionUUID->"84c4b2fd-342c-7f40-a073-51af0d35e2b1"]
+}, Open  ]],
+
+Cell[CellGroupData[{
+
+Cell["2.3  Euler continuation on [1, yMax]", "Subsection",ExpressionUUID->"e1debc54-6217-0145-b62e-4825f010d799"],
+
+Cell["\<\
+Extends the DDE solution beyond y = 1 using a forward Euler step of size h. \
+The derivative \[Phi]\[CloseCurlyQuote](y) is piecewise, depending on which \
+regime the current solution falls into (Cases 1\[Dash]3 from the paper). \
+Returns {interpolation function, raw data points, case labels}.\
+\>", "Text",ExpressionUUID->"2ea10094-6d6e-1742-9e77-b4da25cfd549"],
+
+Cell["\<\
+EulerSolveDDEIteration[alpha_, delta_, pE_, phi1_, phiSol_,
+                        h_:0.01, yMax_:2] :=
+  Module[{yVals, phiVals, phiInterp, invPhi, phiPrime, phiNext,
+          y, phi, phiPrev, caseUsed, casesUsed},
+
+    yVals     = {1};
+    phiVals   = {phi1};
+    casesUsed = {\"Initial\"};
+
+    While[Last[yVals] < yMax,
+      y   = Last[yVals];
+      phi = Last[phiVals];
+
+      (* Linear interpolant of the segment already computed on [1, y] *)
+      phiInterp = Interpolation[
+        Transpose[{yVals, phiVals}],
+        InterpolationOrder -> 1
+      ];
+
+      (* Evaluate phi at (y - 1): use NDSolve result on [0,1], interpolant on \
+[1,y] *)
+      phiPrev = If[y - 1 < 1, phiSol[y - 1], phiInterp[y - 1]];
+
+      (* Inverse of phi needed for Case 3 *)
+      invPhi[z_] := Module[{inv},
+        If[z >= phi1,
+          inv = FindRoot[phiInterp[x] == z, {x, 1, y},
+                         Method -> \"Brent\", AccuracyGoal -> 6],
+          inv = FindRoot[phiSol[x]    == z, {x, 0, 1},
+                         Method -> \"Brent\", AccuracyGoal -> 6]
+        ];
+        x /. inv
+      ];
+
+      (* Piecewise derivative \[AHat]\.80\.94 three cases from the optimality \
+analysis *)
+      {phiPrime, caseUsed} = Which[
+        delta < phiPrev,
+          {((1 - pE) phi + alpha pE (1 - delta) + pE delta - 1) / (1 - pE),
+           \"Case 1\"},
+        delta >= phiPrev && delta <= phiPrev + 1 - phi,
+          {(1 - delta) (pE alpha - 1) / (1 - pE) + phi - phiPrev,
+           \"Case 2\"},
+        delta > phiPrev + 1 - phi,
+          Module[{invVal},
+            invVal = invPhi[phi - (1 - delta)];
+            {(1 - delta) pE (alpha - 1) / ((1 - pE) (y - invVal)),
+             \"Case 3\"}
+          ]
+      ];
+
+      (* Euler step *)
+      phiNext = phi + h phiPrime;
+      AppendTo[yVals,     y + h];
+      AppendTo[phiVals,   phiNext];
+      AppendTo[casesUsed, caseUsed];
+    ];
+
+    {
+      Interpolation[Transpose[{yVals, phiVals}], InterpolationOrder -> 1],
+      Transpose[{yVals, phiVals}],
+      casesUsed
+    }
+  ];\
+\>", "Code",
+ CellLabel->"In[5]:=",ExpressionUUID->"3a7f8d5c-e69d-5f40-9766-8ff8eced9f3d"]
+}, Open  ]],
+
+Cell[CellGroupData[{
+
+Cell["2.4  Find the optimal competitive ratio \[Alpha]", "Subsection",ExpressionUUID->"0cd9a5e5-5da1-6f41-aded-f98d55312264"],
+
+Cell["\<\
+Binary search over \[Alpha] \[Element] [1, 2 \[Minus] P_e] to find the value \
+that satisfies the optimality condition from the paper. Convergence \
+tolerance: 10^\[Minus]7.\
+\>", "Text",
+ CellChangeTimes->{{3.9853110432344036`*^9, 
+  3.9853110506358414`*^9}},ExpressionUUID->"40afdf04-ceb8-7e47-b7b9-\
+3f278ce9e0c0"],
+
+Cell["\<\
+findAlphaOpt[delta_, pE_, maxIter_:100] :=
+  Module[{eps = 1*^-7, alphaL = 1.0, alphaU = 2 - pE, alphaM,
+          phi, phi1, data, cases, case1Val, yVal, comp, iter = 0},
+
+    (* Evaluate the optimality-condition residual for a given alpha *)
+    getCompare[alpha_] := Module[{phiSol, phi1loc, dataLoc, casesLoc, \
+case1loc, yValLoc},
+      phiSol = SolveDDE[delta, pE, alpha];
+      phi[z_] := FindRoot[phiSol[x] == z, {x, 0, 1}, Method -> \"Brent\"][[1, \
+2]];
+      phi1loc = phi[1];
+      {ignored1, dataLoc, casesLoc} =
+        EulerSolveDDEIteration[alpha, delta, pE, phi1loc, phi, 0.01, 8];
+      case1loc = SelectFirst[
+        Transpose[{dataLoc, casesLoc}],
+        #[[2]] == \"Case 1\" &,
+        Missing[]
+      ];
+      yValLoc = If[MissingQ[case1loc], phi1loc, case1loc[[1, 2]]];
+      1 / (pE (1 - delta)) - ((yValLoc (1 - pE) + pE delta) / (pE (1 - \
+delta))) - alpha
+    ];
+
+    alphaM = (alphaL + alphaU) / 2;
+    comp   = getCompare[alphaM];
+
+    While[Abs[comp] > eps && iter < maxIter,
+      iter++;
+      If[comp > 0, alphaL = alphaM, alphaU = alphaM];
+      alphaM = (alphaL + alphaU) / 2;
+      comp   = getCompare[alphaM];
+    ];
+
+    alphaM
+  ];\
+\>", "Code",
+ CellLabel->"In[6]:=",ExpressionUUID->"6c56fa7e-c3ca-f647-983a-c938bf5ea4d9"]
+}, Open  ]]
+}, Open  ]],
+
+Cell[CellGroupData[{
+
+Cell["3. Generate CDF Tables", "Section",ExpressionUUID->"65fd75f9-0a5b-a24a-b99f-e647b03d8c08"],
+
+Cell["\<\
+For each distinct minimum-price level P_e encountered in the simulation, \
+compute the optimal threshold CDF and export it as a CSV file. The simulation \
+notebook (02_simulation.ipynb) loads these files via \
+np.loadtxt(\"data/cdf_data/cdf_table_{P_e:.5f}.csv\").
+
+The P_e values below are the distinct values extracted from the preprocessed \
+NYC price data across all four renewable-penetration scenarios. Adjust this \
+list if the simulation data changes.\
+\>", "Text",
+ CellChangeTimes->{{3.9853110774715385`*^9, 
+  3.9853110915331097`*^9}},ExpressionUUID->"f11c35ed-3c09-6c44-8a80-\
+2c7228ccd191"],
+
+Cell["\<\
+(* Parameters *)
+delta = 0.85;    (* delta for the Theorem 4.1 online baseline *)
+tMax  = 8;       (* upper limit of the CDF domain *)
+dt    = 0.001;   (* grid spacing *)
+tGrid = N @ Range[0, tMax, dt];
+
+(* Distinct minimum-price levels from the simulation data *)
+pEValues = {
+  0.01369, 0.01413, 0.01466, 0.01499, 0.01531,
+  0.01617, 0.01674, 0.01773, 0.01856, 0.02013,
+  0.02058, 0.02240, 0.02246, 0.02260, 0.02333,
+  0.02379, 0.02801, 0.02907, 0.03032
+};
+
+Do[
+  Module[{pE = pEVal, alpha, phiSolRaw, phiInv, phi1,
+          phiSolFun, rawData, caseLabels, F, fGrid, tableData, fname},
+
+    (* Step 1: optimal alpha *)
+    alpha = findAlphaOpt[delta, pE];
+
+    (* Step 2: solve DDE on [0, 1] *)
+    phiSolRaw = SolveDDE[delta, pE, alpha];
+    phiInv[z_] :=
+      FindRoot[phiSolRaw[x] == z, {x, 0, 1}, Method -> \"Brent\"][[1, 2]];
+    phi1 = phiInv[1];
+
+    (* Step 3: extend to [1, tMax] by Euler iteration *)
+    {phiSolFun, rawData, caseLabels} =
+      EulerSolveDDEIteration[alpha, delta, pE, phi1, phiInv, 0.01, tMax];
+
+    (* Step 4: piecewise CDF on [0, tMax] *)
+    F[t_?NumericQ] := Piecewise[{
+      {phiInv[t],    0 <= t <= 1},
+      {phiSolFun[t], 1 < t <= tMax},
+      {0,            t < 0}
+    }];
+
+    (* Step 5: evaluate on fine grid; enforce non-decreasing *)
+    fGrid     = N @ (F /@ tGrid);
+    fGrid     = FoldList[Max, First[fGrid], Rest[fGrid]];
+    tableData = Transpose[{tGrid, fGrid}];
+
+    (* Step 6: export *)
+    fname = \"cdf_table_\" <> ToString[NumberForm[pE, {5, 5}]] <> \".csv\";
+    Export[fname, tableData, \"CSV\"];
+    Print[\"Exported: \", fname];
+  ],
+  {pEVal, pEValues}
+];\
+\>", "Code",
+ CellChangeTimes->{{3.9853111445022774`*^9, 3.985311148029768*^9}},
+ CellLabel->"",ExpressionUUID->"5b3be045-cb4a-c148-a584-6d19b9d4a365"]
+}, Open  ]]
+}, Open  ]]
+},
+WindowSize->{1920, 1011.75},
+WindowMargins->{{Automatic, -419.25}, {669, Automatic}},
+FrontEndVersion->"14.2 for Microsoft Windows (64-bit) (December 26, 2024)",
+StyleDefinitions->"Default.nb",
+ExpressionUUID->"a515c3e5-3324-1746-9038-ebd154949614"
+]
+(* End of Notebook Content *)
+
+(* Internal cache information *)
+(*CellTagsOutline
+CellTagsIndex->{}
+*)
+(*CellTagsIndex
+CellTagsIndex->{}
+*)
+(*NotebookFileOutline
+Notebook[{
+Cell[CellGroupData[{
+Cell[576, 22, 123, 0, 96, "Title",ExpressionUUID->"e3c559bd-60fd-8340-9c5a-4698b3dd5551"],
+Cell[702, 24, 748, 16, 186, "Text",ExpressionUUID->"de87fff3-427b-a242-abcd-a2f20c31aa52"],
+Cell[CellGroupData[{
+Cell[1475, 44, 82, 0, 66, "Section",ExpressionUUID->"409aa258-0222-5b4a-a23d-d72248be68b8"],
+Cell[1560, 46, 206, 3, 33, "Text",ExpressionUUID->"98057714-c2aa-a546-9659-a2eb4bd39e37"],
+Cell[1769, 51, 176, 3, 50, "Code",ExpressionUUID->"6662fcd0-4aab-664c-b196-ec5bf9bbf714"]
+}, Open  ]],
+Cell[CellGroupData[{
+Cell[1982, 59, 91, 0, 66, "Section",ExpressionUUID->"b72d3088-ed40-fc48-b5dd-97692e739d81"],
+Cell[CellGroupData[{
+Cell[2098, 63, 118, 0, 53, "Subsection",ExpressionUUID->"c6026c10-6ab6-dc4b-bb1a-f20d5240dcd5"],
+Cell[2219, 65, 231, 3, 33, "Text",ExpressionUUID->"5f3e081b-598f-ff48-a020-d41d04fe76b6"],
+Cell[2453, 70, 220, 7, 110, "Code",ExpressionUUID->"a04c62e4-54ba-f749-8dac-997883cc8c24"]
+}, Open  ]],
+Cell[CellGroupData[{
+Cell[2710, 82, 105, 0, 53, "Subsection",ExpressionUUID->"4c86f559-d37e-d84c-bb59-1a08a0f6818a"],
+Cell[2818, 84, 453, 8, 33, "Text",ExpressionUUID->"c05d3001-fb4e-4e41-8778-fa6fb9a5b11d"],
+Cell[3274, 94, 582, 19, 290, "Code",ExpressionUUID->"84c4b2fd-342c-7f40-a073-51af0d35e2b1"]
+}, Open  ]],
+Cell[CellGroupData[{
+Cell[3893, 118, 113, 0, 53, "Subsection",ExpressionUUID->"e1debc54-6217-0145-b62e-4825f010d799"],
+Cell[4009, 120, 373, 5, 33, "Text",ExpressionUUID->"2ea10094-6d6e-1742-9e77-b4da25cfd549"],
+Cell[4385, 127, 2137, 66, 968, "Code",ExpressionUUID->"3a7f8d5c-e69d-5f40-9766-8ff8eced9f3d"]
+}, Open  ]],
+Cell[CellGroupData[{
+Cell[6559, 198, 125, 0, 53, "Subsection",ExpressionUUID->"0cd9a5e5-5da1-6f41-aded-f98d55312264"],
+Cell[6687, 200, 327, 7, 33, "Text",ExpressionUUID->"40afdf04-ceb8-7e47-b7b9-3f278ce9e0c0"],
+Cell[7017, 209, 1274, 37, 516, "Code",ExpressionUUID->"6c56fa7e-c3ca-f647-983a-c938bf5ea4d9"]
+}, Open  ]]
+}, Open  ]],
+Cell[CellGroupData[{
+Cell[8340, 252, 96, 0, 66, "Section",ExpressionUUID->"65fd75f9-0a5b-a24a-b99f-e647b03d8c08"],
+Cell[8439, 254, 613, 12, 77, "Text",ExpressionUUID->"f11c35ed-3c09-6c44-8a80-2c7228ccd191"],
+Cell[9055, 268, 1781, 53, 787, "Code",ExpressionUUID->"5b3be045-cb4a-c148-a584-6d19b9d4a365"]
+}, Open  ]]
+}, Open  ]]
+}
+]
+*)
+
+(* End of internal cache information *)
+
